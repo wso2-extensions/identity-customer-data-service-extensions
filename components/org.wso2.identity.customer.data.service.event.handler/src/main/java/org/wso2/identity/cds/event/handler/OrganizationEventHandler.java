@@ -21,6 +21,7 @@ package org.wso2.identity.cds.event.handler;
 import org.apache.commons.lang.StringUtils;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import org.wso2.carbon.identity.core.ThreadLocalAwareThreadPoolExecutor;
 import org.wso2.carbon.identity.core.bean.context.MessageContext;
 import org.wso2.carbon.identity.core.util.IdentityTenantUtil;
 import org.wso2.carbon.identity.event.IdentityEventException;
@@ -28,6 +29,7 @@ import org.wso2.carbon.identity.event.event.Event;
 import org.wso2.carbon.identity.event.handler.AbstractEventHandler;
 import org.wso2.carbon.identity.organization.management.service.model.Organization;
 import org.wso2.identity.cds.client.CDSClient;
+import org.wso2.identity.cds.client.SyncFailureLog;
 import org.wso2.identity.cds.client.Utils;
 import org.wso2.identity.cds.config.mgt.CDSConfigService;
 import org.wso2.identity.cds.config.mgt.exception.CDSConfigMgtException;
@@ -36,7 +38,8 @@ import org.wso2.identity.cds.event.handler.internal.EventHandlerDataHolder;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import static org.wso2.identity.cds.event.handler.Constants.EVENT_PROP_ORGANIZATION;
 import static org.wso2.identity.cds.event.handler.Constants.EVENT_PROP_ORGANIZATION_ID;
@@ -59,12 +62,17 @@ public class OrganizationEventHandler extends AbstractEventHandler {
 
     private static final Log LOG = LogFactory.getLog(OrganizationEventHandler.class);
 
-    // The call to CDS runs on this executor, so the organization operation does not wait for CDS.
+    private static final int SYNC_THREADS = 3;
+
+    // The call to CDS runs on this executor, so the organization operation does not wait for CDS. Each call runs with
+    // the log context (MDC) of the request that sent it: its correlation ID, tenant and application. A plain pool
+    // thread would keep the log context of the request that created the thread, and log the sync under it.
     private final Executor executor;
 
     public OrganizationEventHandler() {
 
-        this(Executors.newFixedThreadPool(3));
+        this(new ThreadLocalAwareThreadPoolExecutor(SYNC_THREADS, SYNC_THREADS, 0L, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>()));
     }
 
     OrganizationEventHandler(Executor executor) {
@@ -80,13 +88,14 @@ public class OrganizationEventHandler extends AbstractEventHandler {
             return;
         }
         String tenantDomain = IdentityTenantUtil.getTenantDomainFromContext();
-        if (!isCDSEnabled(tenantDomain)) {
+        String orgId = resolveOrganizationId(event.getEventProperties());
+        if (!isCDSEnabled(tenantDomain, cdsEvent, orgId)) {
             return;
         }
-        String orgId = resolveOrganizationId(event.getEventProperties());
         if (StringUtils.isBlank(orgId)) {
             if (LOG.isDebugEnabled()) {
-                LOG.debug("Skipping CDD organization sync: no organization ID in event " + event.getEventName());
+                LOG.debug("Skipping the CDD organization sync of event " +
+                        Utils.sanitizeForLog(event.getEventName()) + ", as the event has no organization ID.");
             }
             return;
         }
@@ -138,7 +147,7 @@ public class OrganizationEventHandler extends AbstractEventHandler {
      * CDS is enabled for the tenant only when it is enabled for the server and in the CDS config of the tenant.
      * The CDS config service reads the config of the root organization for a sub organization.
      */
-    private boolean isCDSEnabled(String tenantDomain) {
+    private boolean isCDSEnabled(String tenantDomain, String cdsEvent, String orgId) {
 
         CDSConfigService cdsConfigService = EventHandlerDataHolder.getCDSConfigService();
         if (cdsConfigService == null) {
@@ -147,7 +156,8 @@ public class OrganizationEventHandler extends AbstractEventHandler {
         try {
             return cdsConfigService.isCDSEnabled(tenantDomain);
         } catch (CDSConfigMgtException e) {
-            LOG.warn(e.getMessage() + ". CDD is not enabled for the tenant.", e);
+            SyncFailureLog.organizationSyncFailed(LOG, tenantDomain, cdsEvent, orgId,
+                    "The CDD config of the tenant cannot be read. " + SyncFailureLog.reasonOf(e), e);
             return false;
         }
     }

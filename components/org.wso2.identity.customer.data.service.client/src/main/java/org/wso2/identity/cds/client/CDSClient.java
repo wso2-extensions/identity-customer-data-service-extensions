@@ -91,70 +91,140 @@ public class CDSClient {
             POST_ADD_USER, POST_DELETE_USER_WITH_ID, POST_SET_USER_CLAIM_VALUE_WITH_ID,
             POST_SET_USER_CLAIM_VALUES_WITH_ID)));
 
-    // Trigger identity data sync in CDS
+    /**
+     * Send a user event, such as a user change or a sign-in, to CDS with POST /profiles/sync.
+     *
+     * @param event   Name of the event.
+     * @param payload Body of the sync. The event is added to it.
+     * @param tenant  Tenant domain.
+     */
     public static void triggerIdentityDataSync(String event, Map<String, Object> payload, String tenant) {
+
         payload.put(EVENT, event);
-        try {
-            String json = MAPPER.writeValueAsString(payload);
-            String url = buildProfileSyncAPI(tenant);
-            sendUserSync(url, json, tenant, "identity-data-sync", event, payload.get(USER_ID));
-        } catch (IOException e) {
-            log.warn("I/O error while triggering CDD identity data sync. tenant="
-                    + Utils.sanitizeForLog(tenant), e);
-        } catch (OrganizationManagementException e) {
-            logUnresolvedPath("identity data sync", tenant, e);
-        }
+        send(SyncTarget.user(tenant, event, payload.get(USER_ID)), payload, () -> buildProfileSyncAPI(tenant));
     }
 
-    // Trigger Profile data sync in CDS
+    /**
+     * Send the user event of a new user to CDS with POST /profiles/sync. It is the same sync as
+     * {@link #triggerIdentityDataSync(String, Map, String)}.
+     *
+     * @param event   Name of the event.
+     * @param payload Body of the sync. The event is added to it.
+     * @param tenant  Tenant domain.
+     */
     public static void triggerProfileSync(String event, Map<String, Object> payload, String tenant) {
 
-        payload.put(EVENT, event);
-        try {
-            String json = MAPPER.writeValueAsString(payload);
-            String url = buildProfileSyncAPI(tenant);
-            sendUserSync(url, json, tenant, "profile-sync", event, payload.get(USER_ID));
-        } catch (IOException e) {
-            log.warn("I/O error while triggering CDD profile sync. tenant="
-                    + Utils.sanitizeForLog(tenant), e);
-        } catch (OrganizationManagementException e) {
-            logUnresolvedPath("profile sync", tenant, e);
-        }
+        triggerIdentityDataSync(event, payload, tenant);
     }
 
+    /**
+     * Send an attribute change to CDS with POST /profile-schema/sync.
+     *
+     * @param payload Body of the sync, with the event.
+     * @param tenant  Tenant domain.
+     */
     public static void triggerProfileSchemasync(Map<String, Object> payload, String tenant) {
-        try {
-            String json = MAPPER.writeValueAsString(payload);
-            String url = buildProfileSchemaSyncAPI(tenant);
-            doPost(url, json, tenant, "profile-schema-sync");
-        } catch (IOException e) {
-            log.warn("I/O error while triggering CDD profile schema sync. tenant="
-                    + Utils.sanitizeForLog(tenant), e);
-        } catch (OrganizationManagementException e) {
-            logUnresolvedPath("profile schema sync", tenant, e);
-        }
+
+        send(SyncTarget.schema(tenant, payload.get(EVENT)), payload, () -> buildProfileSchemaSyncAPI(tenant));
     }
 
-    // Trigger organization sync in CDS
+    /**
+     * Send an organization event to CDS with POST /organizations/event-sync.
+     *
+     * @param payload Body of the sync, with the event and the org ID.
+     * @param tenant  Tenant domain the event is sent through.
+     */
     public static void triggerOrganizationSync(Map<String, Object> payload, String tenant) {
 
+        send(SyncTarget.organization(tenant, payload.get(EVENT), payload.get(ORG_ID)), payload,
+                () -> String.format(ORGANIZATION_SYNC_API, Utils.getCDSServiceURL(),
+                        OrganizationPathResolver.pathOf(tenant)));
+    }
+
+    /**
+     * Send a sync to CDS. A sync that is not applied is logged once, with {@link SyncFailureLog}, whatever the cause.
+     * A sync never fails the operation of the Identity Server that sent it, so an unexpected error is logged the same
+     * way and not thrown.
+     */
+    private static void send(SyncTarget target, Map<String, Object> payload, SyncURL syncURL) {
+
         try {
-            String json = MAPPER.writeValueAsString(payload);
-            String url = String.format(ORGANIZATION_SYNC_API, Utils.getCDSServiceURL(),
-                    OrganizationPathResolver.pathOf(tenant));
-            doPost(url, json, tenant, "organization-sync");
-        } catch (IOException e) {
-            log.warn("I/O error while triggering CDD organization sync. tenant="
-                    + Utils.sanitizeForLog(tenant), e);
-        } catch (OrganizationManagementException e) {
-            logUnresolvedPath("organization sync", tenant, e);
+            String json;
+            try {
+                json = MAPPER.writeValueAsString(payload);
+            } catch (JsonProcessingException e) {
+                target.failed("The sync cannot be written as JSON. " + SyncFailureLog.reasonOf(e), e);
+                return;
+            }
+            String url;
+            try {
+                url = syncURL.build();
+            } catch (OrganizationManagementException e) {
+                target.failed("The CDD path of the organization cannot be resolved. " +
+                        SyncFailureLog.reasonOf(e), e);
+                return;
+            }
+            if (target.isRetried()) {
+                sendWithRetry(target, url, json);
+            } else {
+                sendOnce(target, url, json);
+            }
+        } catch (RuntimeException e) {
+            target.failed(SyncFailureLog.reasonOf(e), e);
         }
     }
 
-    private static void logUnresolvedPath(String operation, String tenant, OrganizationManagementException e) {
+    /**
+     * Send a sync once. CDS gets the change again with a later event, as with a sign-in, or reads it again itself.
+     */
+    private static void sendOnce(SyncTarget target, String url, String json) {
 
-        log.error("Could not resolve the CDD path of the organization for tenant: " +
-                Utils.sanitizeForLog(tenant) + ". The CDD " + operation + " is not sent.", e);
+        PostResult result;
+        try {
+            result = post(url, json);
+        } catch (IOException e) {
+            target.failed(SyncFailureLog.reasonOf(e), e);
+            return;
+        }
+        if (result.succeeded() || result.isCdsNotEnabled()) {
+            target.debugDone(result, 1);
+            return;
+        }
+        target.failed(result.reason(), null);
+    }
+
+    /**
+     * Send the sync of a user event in {@link #RETRIED_USER_EVENTS}. One that fails without a response or with a 5xx
+     * status is sent again once, and it is logged as not applied only when every attempt fails.
+     */
+    private static void sendWithRetry(SyncTarget target, String url, String json) {
+
+        List<String> failures = new ArrayList<>();
+        IOException lastException = null;
+        for (int attempt = 1; attempt <= USER_SYNC_MAX_ATTEMPTS; attempt++) {
+            try {
+                PostResult result = post(url, json);
+                if (result.succeeded() || result.isCdsNotEnabled()) {
+                    target.debugDone(result, attempt);
+                    return;
+                }
+                if (!result.isServerError()) {
+                    // CDS refused the sync, so sending it again would fail the same way.
+                    target.failed(result.reason(), null);
+                    return;
+                }
+                failures.add(result.shortReason());
+            } catch (IOException e) {
+                lastException = e;
+                failures.add(SyncFailureLog.reasonOf(e));
+            }
+            if (attempt < USER_SYNC_MAX_ATTEMPTS && log.isDebugEnabled()) {
+                log.debug(String.format("%s (%s). Retrying once.", target.describe("failed"),
+                        Utils.sanitizeForLog(failures.get(failures.size() - 1))));
+            }
+        }
+        target.failed(String.format("%d attempts failed: %s", USER_SYNC_MAX_ATTEMPTS, String.join("; ", failures)),
+                lastException);
     }
 
     /**
@@ -209,104 +279,13 @@ public class CDSClient {
                 throw new CDSServerException(cdsError.message, description, cdsError.code);
             }
         } catch (IOException e) {
-            log.warn("I/O error while updating the CDD config. tenant=" + sanitizedTenant, e);
+            // The caller logs the exception, which keeps this one as its cause.
+            if (log.isDebugEnabled()) {
+                log.debug("I/O error while updating the CDD config of tenant: " + sanitizedTenant, e);
+            }
             throw new CDSServerException("The Customer Data Directory cannot be reached.",
                     "An I/O error occurred while the CDD configuration was sent.", null, e);
         }
-    }
-
-    // Execute HTTP POST request to CDS
-    private static void doPost(String url, String jsonBody, String tenant, String operation) throws IOException {
-
-        String sanitizedTenant = Utils.sanitizeForLog(tenant);
-        PostResult result = post(url, jsonBody);
-
-        if (result.succeeded()) {
-            if (log.isDebugEnabled()) {
-                log.debug("CDD " + Utils.sanitizeForLog(operation) + " succeeded for tenant: " +
-                        sanitizedTenant);
-            }
-            return;
-        }
-
-        if (result.isCdsNotEnabled()) {
-            if (log.isDebugEnabled()) {
-                log.debug("CDD " + Utils.sanitizeForLog(operation) + " skipped as CDD is not enabled for " +
-                        "tenant: " + sanitizedTenant);
-            }
-            return;
-        }
-
-        log.warn(String.format("CDD %s failed for tenant=%s with status=%d, code=%s, message=%s, " +
-                        "description=%s",
-                Utils.sanitizeForLog(operation),
-                sanitizedTenant,
-                result.statusCode,
-                Utils.sanitizeForLog(result.cdsError.code),
-                Utils.sanitizeForLog(result.cdsError.message),
-                Utils.sanitizeForLog(result.cdsError.description)));
-    }
-
-    /**
-     * Send the sync of a user event to CDS. The sync of an event in {@link #RETRIED_USER_EVENTS} that fails without a
-     * response or with a 5xx status is sent again once, and a WARN with the user ID is logged only when every attempt
-     * fails. The sync of any other event, such as a sign-in, is sent once, as CDS gets it again with a later event.
-     *
-     * @param url       URL of the sync API.
-     * @param jsonBody  Body of the sync.
-     * @param tenant    Tenant domain.
-     * @param operation Name of the sync, for the logs.
-     * @param event     Name of the user event.
-     * @param userId    ID of the user, for the logs.
-     * @throws IOException If the sync of an event that is not retried cannot be sent.
-     */
-    private static void sendUserSync(String url, String jsonBody, String tenant, String operation, String event,
-                                     Object userId) throws IOException {
-
-        if (!RETRIED_USER_EVENTS.contains(event)) {
-            doPost(url, jsonBody, tenant, operation);
-            return;
-        }
-
-        String sanitizedOperation = Utils.sanitizeForLog(operation);
-        String sanitizedUserId = Utils.sanitizeForLog(userId);
-        String sanitizedTenant = Utils.sanitizeForLog(tenant);
-        String sanitizedEvent = Utils.sanitizeForLog(event);
-        List<String> failures = new ArrayList<>();
-        for (int attempt = 1; attempt <= USER_SYNC_MAX_ATTEMPTS; attempt++) {
-            try {
-                PostResult result = post(url, jsonBody);
-                if (result.succeeded() || result.isCdsNotEnabled()) {
-                    if (log.isDebugEnabled()) {
-                        log.debug(String.format("CDD %s of event %s for user: %s, tenant: %s %s on attempt %d.",
-                                sanitizedOperation, sanitizedEvent, sanitizedUserId, sanitizedTenant,
-                                result.succeeded() ? "succeeded" : "skipped as CDD is not enabled", attempt));
-                    }
-                    return;
-                }
-                if (!result.isServerError()) {
-                    // CDS refused the sync, so sending it again would fail the same way.
-                    log.warn(String.format("CDD %s failed for user: %s, tenant: %s, event: %s. The change is not " +
-                                    "synced to CDD. status=%d, code=%s, message=%s, description=%s",
-                            sanitizedOperation, sanitizedUserId, sanitizedTenant, sanitizedEvent,
-                            result.statusCode, Utils.sanitizeForLog(result.cdsError.code),
-                            Utils.sanitizeForLog(result.cdsError.message),
-                            Utils.sanitizeForLog(result.cdsError.description)));
-                    return;
-                }
-                failures.add("status " + result.statusCode + ", code " + Utils.sanitizeForLog(result.cdsError.code));
-            } catch (IOException e) {
-                failures.add(Utils.sanitizeForLog(e.getClass().getSimpleName() + ": " + e.getMessage()));
-            }
-            if (attempt < USER_SYNC_MAX_ATTEMPTS && log.isDebugEnabled()) {
-                log.debug(String.format("CDD %s of event %s failed for user: %s, tenant: %s (%s). Retrying once.",
-                        sanitizedOperation, sanitizedEvent, sanitizedUserId, sanitizedTenant,
-                        failures.get(failures.size() - 1)));
-            }
-        }
-        log.warn(String.format("CDD %s failed for user: %s, tenant: %s, event: %s, after %d attempts (%s). " +
-                        "The change is not synced to CDD.", sanitizedOperation, sanitizedUserId, sanitizedTenant,
-                sanitizedEvent, USER_SYNC_MAX_ATTEMPTS, String.join("; ", failures)));
     }
 
     /**
@@ -420,7 +399,10 @@ public class CDSClient {
                 throw new CDSServerException(cdsError.message, description, cdsError.code);
             }
         } catch (IOException e) {
-            log.warn("I/O error while syncing the CDD service credentials. tenant=" + sanitizedTenant, e);
+            // The caller logs the exception, which keeps this one as its cause.
+            if (log.isDebugEnabled()) {
+                log.debug("I/O error while syncing the CDD service credentials of tenant: " + sanitizedTenant, e);
+            }
             throw new CDSServerException("The Customer Data Directory cannot be reached.",
                     "An I/O error occurred while the service credentials were sent.", null, e);
         }
@@ -483,6 +465,98 @@ public class CDSClient {
 
         private boolean isServerError() {
             return statusCode >= HTTP_SERVER_ERROR_MIN;
+        }
+
+        private String reason() {
+            return SyncFailureLog.reasonOf(statusCode, cdsError.code, cdsError.message, cdsError.description);
+        }
+
+        // The reason of one attempt among several.
+        private String shortReason() {
+            return "status=" + statusCode + ", code=" + cdsError.code;
+        }
+    }
+
+    /**
+     * Builds the URL of a sync, which needs the CDD path of the organization.
+     */
+    @FunctionalInterface
+    private interface SyncURL {
+
+        String build() throws OrganizationManagementException;
+    }
+
+    /**
+     * What a sync is about, for its logs: the sync, the tenant, the event, and the user or the organization.
+     */
+    private static final class SyncTarget {
+
+        private final String operation;
+        private final String tenant;
+        private final Object event;
+        private final Object userId;
+        private final Object organizationId;
+
+        private SyncTarget(String operation, String tenant, Object event, Object userId, Object organizationId) {
+
+            this.operation = operation;
+            this.tenant = tenant;
+            this.event = event;
+            this.userId = userId;
+            this.organizationId = organizationId;
+        }
+
+        static SyncTarget user(String tenant, Object event, Object userId) {
+
+            return new SyncTarget(SyncFailureLog.PROFILE_SYNC, tenant, event, userId, null);
+        }
+
+        static SyncTarget schema(String tenant, Object event) {
+
+            return new SyncTarget(SyncFailureLog.PROFILE_SCHEMA_SYNC, tenant, event, null, null);
+        }
+
+        static SyncTarget organization(String tenant, Object event, Object organizationId) {
+
+            return new SyncTarget(SyncFailureLog.ORGANIZATION_SYNC, tenant, event, null, organizationId);
+        }
+
+        boolean isRetried() {
+
+            return SyncFailureLog.PROFILE_SYNC.equals(operation) && RETRIED_USER_EVENTS.contains(event);
+        }
+
+        void failed(String reason, Throwable cause) {
+
+            if (SyncFailureLog.ORGANIZATION_SYNC.equals(operation)) {
+                SyncFailureLog.organizationSyncFailed(log, tenant, event, organizationId, reason, cause);
+            } else if (SyncFailureLog.PROFILE_SYNC.equals(operation)) {
+                SyncFailureLog.userSyncFailed(log, operation, tenant, event, userId, reason, cause);
+            } else {
+                SyncFailureLog.syncFailed(log, operation, tenant, event, reason, cause);
+            }
+        }
+
+        void debugDone(PostResult result, int attempt) {
+
+            if (log.isDebugEnabled()) {
+                log.debug(String.format("%s on attempt %d.", describe(result.succeeded() ? "succeeded" :
+                        "is skipped as CDD is not enabled"), attempt));
+            }
+        }
+
+        String describe(String outcome) {
+
+            StringBuilder text = new StringBuilder("CDD ").append(operation).append(' ').append(outcome)
+                    .append(" for tenant: ").append(Utils.sanitizeForLog(tenant))
+                    .append(", event: ").append(Utils.sanitizeForLog(event));
+            if (userId != null) {
+                text.append(", user: ").append(Utils.sanitizeForLog(userId));
+            }
+            if (organizationId != null) {
+                text.append(", organization: ").append(Utils.sanitizeForLog(organizationId));
+            }
+            return text.toString();
         }
     }
 

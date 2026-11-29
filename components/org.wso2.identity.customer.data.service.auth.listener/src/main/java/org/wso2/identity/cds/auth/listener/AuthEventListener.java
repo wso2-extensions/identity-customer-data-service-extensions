@@ -30,6 +30,7 @@ import org.wso2.carbon.identity.event.event.Event;
 import org.wso2.carbon.identity.event.handler.AbstractEventHandler;
 import org.wso2.identity.cds.auth.listener.internal.AuthListenerServiceDataHolder;
 import org.wso2.identity.cds.client.CDSClient;
+import org.wso2.identity.cds.client.SyncFailureLog;
 import org.wso2.identity.cds.config.mgt.CDSConfigService;
 import org.wso2.identity.cds.config.mgt.exception.CDSConfigMgtException;
 
@@ -67,7 +68,7 @@ public class AuthEventListener extends AbstractEventHandler {
         }
 
         AuthenticationContext authContext = (AuthenticationContext) eventProperties.get("context");
-        if (authContext == null || !isCDSEnabled(authContext.getTenantDomain())) {
+        if (authContext == null || !isCDSEnabled(authContext.getTenantDomain(), event.getEventName())) {
             return;
         }
 
@@ -99,7 +100,10 @@ public class AuthEventListener extends AbstractEventHandler {
                     profileSyncPayload.put(ORG_HANDLE, tenant);
                     CDSClient.triggerIdentityDataSync(event.getEventName(), profileSyncPayload, tenant);
                 } catch (UserIdNotFoundException e) {
-                    LOG.warn("User ID not found in authentication context.", e);
+                    // A user without a user ID has no profile in CDD, as with a blank user ID.
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug("User ID not found in authentication context.", e);
+                    }
                 }
             }
         }
@@ -152,7 +156,10 @@ public class AuthEventListener extends AbstractEventHandler {
                     }
                     CDSClient.triggerIdentityDataSync(event.getEventName(), profileSyncPayload, tenant);
                 } catch (UserIdNotFoundException e) {
-                    LOG.warn("User ID not found in authentication context.", e);
+                    // A user without a user ID has no profile in CDD, as with a blank user ID.
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug("User ID not found in authentication context.", e);
+                    }
                 }
             }
         }
@@ -238,7 +245,7 @@ public class AuthEventListener extends AbstractEventHandler {
         return "cds.authentication.listener";
     }
 
-    private boolean isCDSEnabled(String tenantDomain) {
+    private boolean isCDSEnabled(String tenantDomain, String eventName) {
 
         CDSConfigService cdsConfigService = AuthListenerServiceDataHolder.getCDSConfigService();
         if (cdsConfigService == null) {
@@ -247,7 +254,8 @@ public class AuthEventListener extends AbstractEventHandler {
         try {
             return cdsConfigService.isCDSEnabled(tenantDomain);
         } catch (CDSConfigMgtException e) {
-            LOG.warn(e.getMessage() + ". CDD is not enabled for the tenant.", e);
+            SyncFailureLog.userSyncFailed(LOG, SyncFailureLog.PROFILE_SYNC, tenantDomain, eventName, null,
+                    "The CDD config of the tenant cannot be read. " + SyncFailureLog.reasonOf(e), e);
             return false;
         }
     }

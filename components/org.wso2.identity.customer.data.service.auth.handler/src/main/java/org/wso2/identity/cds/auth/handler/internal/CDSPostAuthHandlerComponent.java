@@ -46,7 +46,7 @@ public class CDSPostAuthHandlerComponent {
         CDSPostAuthnHandler cdsPostAuthnHandler  = new CDSPostAuthnHandler();
         ctx.getBundleContext().registerService(PostAuthenticationHandler.class.getName(), cdsPostAuthnHandler,
                 null);
-        log.info("CDD Post Authentication handler activated successfully.");
+        log.debug("CDD Post Authentication handler activated successfully.");
     }
 
     @Deactivate

@@ -78,7 +78,7 @@ public class IdentityEventHandler extends AbstractEventHandler {
             try {
                 Map<String, Object> userClaims = (Map<String, Object>) properties.get(USER_CLAIMS_PROPERTY);
                 if (userClaims == null || userClaims.isEmpty()) {
-                    LOG.info("No USER_CLAIMS found in event properties.");
+                    LOG.debug("No USER_CLAIMS found in event properties.");
                     return;
                 }
 
@@ -89,7 +89,7 @@ public class IdentityEventHandler extends AbstractEventHandler {
                                 m.put(e.getKey(), e.getValue()), HashMap::putAll);
 
                 if (filteredUserClaims.isEmpty()) {
-                    LOG.info("No WSO2 claims found in USER_CLAIMS.");
+                    LOG.debug("No WSO2 claims found in USER_CLAIMS.");
                     return;
                 }
 

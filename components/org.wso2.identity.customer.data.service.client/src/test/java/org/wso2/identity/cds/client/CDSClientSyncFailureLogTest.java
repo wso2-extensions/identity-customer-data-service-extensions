@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mockStatic;
@@ -74,6 +75,7 @@ public class CDSClientSyncFailureLogTest {
     private ExecutorService fakeCdsThreads;
     // How the fake CDS answers every request: "<status> <body>".
     private volatile String answer;
+    private final AtomicInteger requests = new AtomicInteger();
     private String cdsUrl;
     private MockedStatic<Utils> utils;
     private MockedStatic<IdentityUtil> identityUtil;
@@ -83,6 +85,7 @@ public class CDSClientSyncFailureLogTest {
     public void setUp() throws IOException {
 
         answer = "204";
+        requests.set(0);
         fakeCds = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         fakeCdsThreads = Executors.newCachedThreadPool();
         fakeCds.setExecutor(fakeCdsThreads);
@@ -219,6 +222,24 @@ public class CDSClientSyncFailureLogTest {
         assertFalse(output.contains(SyncFailureLog.NOT_SYNCED), name + ": logged as not synced: " + output);
     }
 
+    // Utils reports a CDD service URL that cannot be used, such as an HTTP URL to another host, once. Each sync is
+    // then skipped at DEBUG, without a request and without a WARN.
+    @Test(dataProvider = "syncPaths")
+    public void testASyncWithoutAUsableServiceURLIsSkippedWithoutAWarn(String name, Runnable sync,
+                                                                       String expectedStart) {
+
+        cdsUrl = null;
+        answer = "500 " + CDD_SERVER_ERROR;
+
+        String output = LogCapture.of(sync);
+
+        assertEquals(requests.get(), 0, name + ": a request was sent.");
+        assertFalse(output.contains(SyncFailureLog.NOT_SYNCED), name + ": logged as not synced: " + output);
+        for (String line : LogCapture.linesOf(output, CDSClient.class)) {
+            assertFalse(line.contains(" WARN") || line.contains(" ERROR"), name + ": " + line);
+        }
+    }
+
     @Test(dataProvider = "syncPaths")
     public void testASyncThatSucceedsIsNotLogged(String name, Runnable sync, String expectedStart) {
 
@@ -310,6 +331,7 @@ public class CDSClientSyncFailureLogTest {
 
     private void answer(HttpExchange exchange) throws IOException {
 
+        requests.incrementAndGet();
         exchange.getRequestBody().readAllBytes();
         String[] parts = answer.split(" ", 2);
         int status = Integer.parseInt(parts[0]);

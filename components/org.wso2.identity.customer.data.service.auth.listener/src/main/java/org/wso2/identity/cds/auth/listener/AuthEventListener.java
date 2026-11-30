@@ -101,9 +101,7 @@ public class AuthEventListener extends AbstractEventHandler {
                     CDSClient.triggerIdentityDataSync(event.getEventName(), profileSyncPayload, tenant);
                 } catch (UserIdNotFoundException e) {
                     // A user without a user ID has no profile in CDD, as with a blank user ID.
-                    if (LOG.isDebugEnabled()) {
-                        LOG.debug("User ID not found in authentication context.", e);
-                    }
+                    LOG.debug("User ID not found in authentication context.", e);
                 }
             }
         }
@@ -157,9 +155,7 @@ public class AuthEventListener extends AbstractEventHandler {
                     CDSClient.triggerIdentityDataSync(event.getEventName(), profileSyncPayload, tenant);
                 } catch (UserIdNotFoundException e) {
                     // A user without a user ID has no profile in CDD, as with a blank user ID.
-                    if (LOG.isDebugEnabled()) {
-                        LOG.debug("User ID not found in authentication context.", e);
-                    }
+                    LOG.debug("User ID not found in authentication context.", e);
                 }
             }
         }

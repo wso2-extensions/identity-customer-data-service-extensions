@@ -32,6 +32,8 @@ import org.wso2.carbon.identity.organization.management.service.util.Organizatio
 import org.wso2.carbon.user.core.UserStoreException;
 import org.wso2.carbon.user.core.common.AbstractUserStoreManager;
 import org.wso2.identity.cds.client.CDSClient;
+import org.wso2.identity.cds.client.SyncFailureLog;
+import org.wso2.identity.cds.client.Utils;
 import org.wso2.identity.cds.config.mgt.CDSConfigService;
 import org.wso2.identity.cds.config.mgt.exception.CDSConfigMgtException;
 import org.wso2.identity.cds.event.handler.internal.EventHandlerDataHolder;
@@ -67,10 +69,13 @@ public class IdentityEventHandler extends AbstractEventHandler {
     public void handleEvent(Event event) throws IdentityEventException {
 
         Map<String, Object> properties = event.getEventProperties();
-        if (properties == null || !isCDSEnabled((String) properties.get(TENANT_DOMAIN))) {
+        if (properties == null) {
             return;
         }
         String eventName = event.getEventName();
+        if (!isCDSEnabled((String) properties.get(TENANT_DOMAIN), eventName)) {
+            return;
+        }
         if (isSharedUserEvent(eventName, properties)) {
             return;
         }
@@ -78,7 +83,7 @@ public class IdentityEventHandler extends AbstractEventHandler {
             try {
                 Map<String, Object> userClaims = (Map<String, Object>) properties.get(USER_CLAIMS_PROPERTY);
                 if (userClaims == null || userClaims.isEmpty()) {
-                    LOG.debug("No USER_CLAIMS found in event properties.");
+                    logSkipped(eventName, "the event has no user claims");
                     return;
                 }
 
@@ -89,7 +94,7 @@ public class IdentityEventHandler extends AbstractEventHandler {
                                 m.put(e.getKey(), e.getValue()), HashMap::putAll);
 
                 if (filteredUserClaims.isEmpty()) {
-                    LOG.debug("No WSO2 claims found in USER_CLAIMS.");
+                    logSkipped(eventName, "the event has no claims of the " + WSO2_CLAIMS_DIALECT + " dialect");
                     return;
                 }
 
@@ -108,7 +113,7 @@ public class IdentityEventHandler extends AbstractEventHandler {
                     CDSClient.triggerIdentityDataSync(eventName, profileSyncPayload, tenant);
                 }
             } catch (Exception e) {
-                LOG.debug("Error handling event for CDD sync.", e);
+                logSyncError(eventName, properties, e);
             }
         }
 
@@ -120,7 +125,8 @@ public class IdentityEventHandler extends AbstractEventHandler {
 
                 if (userClaims != null) {
                     if (userClaims.isEmpty()) {
-                        throw new IdentityEventException("No USER_CLAIMS found in event properties.");
+                        logSkipped(eventName, "the event has no user claims");
+                        return;
                     }
 
                     String userId = properties.get(USER_ID_PROPERTY).toString();
@@ -138,7 +144,7 @@ public class IdentityEventHandler extends AbstractEventHandler {
                 }
 
             } catch (Exception e) {
-                LOG.debug("Error handling event for CDD sync.", e);
+                logSyncError(eventName, properties, e);
             }
         }
 
@@ -151,7 +157,7 @@ public class IdentityEventHandler extends AbstractEventHandler {
             String tenant = (String) properties.get(TENANT_DOMAIN);
             CDSClient.triggerIdentityDataSync(eventName, profileSyncPayload, tenant);
             } catch (Exception e) {
-                LOG.debug("Error handling event for CDD sync.", e);
+                logSyncError(eventName, properties, e);
             }
         }
     }
@@ -159,6 +165,24 @@ public class IdentityEventHandler extends AbstractEventHandler {
     @Override
     public String getName() {
         return "cds.identity.event.handler";
+    }
+
+    /**
+     * An error before the sync is sent, such as an event without the properties it should have, fails the sync like
+     * an error of CDS does, so it is logged the same way.
+     */
+    private void logSyncError(String eventName, Map<String, Object> properties, Exception e) {
+
+        Object userId = properties.get(USER_ID_PROPERTY);
+        SyncFailureLog.userSyncFailed(LOG, SyncFailureLog.PROFILE_SYNC, (String) properties.get(TENANT_DOMAIN),
+                eventName, userId, "The sync cannot be built. " + SyncFailureLog.reasonOf(e), e);
+    }
+
+    private void logSkipped(String eventName, String reason) {
+
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("Skipping the CDD sync of event " + Utils.sanitizeForLog(eventName) + ", as " + reason + ".");
+        }
     }
 
     /**
@@ -249,7 +273,7 @@ public class IdentityEventHandler extends AbstractEventHandler {
         }
     }
 
-    private boolean isCDSEnabled(String tenantDomain) {
+    private boolean isCDSEnabled(String tenantDomain, String eventName) {
 
         CDSConfigService cdsConfigService = EventHandlerDataHolder.getCDSConfigService();
         if (cdsConfigService == null) {
@@ -258,7 +282,8 @@ public class IdentityEventHandler extends AbstractEventHandler {
         try {
             return cdsConfigService.isCDSEnabled(tenantDomain);
         } catch (CDSConfigMgtException e) {
-            LOG.warn(e.getMessage() + ". CDD is not enabled for the tenant.", e);
+            SyncFailureLog.userSyncFailed(LOG, SyncFailureLog.PROFILE_SYNC, tenantDomain, eventName, null,
+                    "The CDD config of the tenant cannot be read. " + SyncFailureLog.reasonOf(e), e);
             return false;
         }
     }

@@ -27,6 +27,7 @@ import org.wso2.carbon.identity.event.event.Event;
 import org.wso2.carbon.identity.event.handler.AbstractEventHandler;
 import org.wso2.carbon.user.core.service.RealmService;
 import org.wso2.identity.cds.client.CDSClient;
+import org.wso2.identity.cds.client.SyncFailureLog;
 import org.wso2.identity.cds.config.mgt.CDSConfigService;
 import org.wso2.identity.cds.config.mgt.exception.CDSConfigMgtException;
 import org.wso2.identity.cds.event.handler.internal.EventHandlerDataHolder;
@@ -73,7 +74,7 @@ public class ClaimEventHandler extends AbstractEventHandler {
              int tenantId = (Integer) tenantIdObj;
              String tenantDomain;
              tenantDomain = IdentityTenantUtil.getTenantDomain(tenantId);
-             if (!isCDSEnabled(tenantDomain)) {
+             if (!isCDSEnabled(tenantDomain, eventName)) {
                  return;
              }
              Map<String, Object> profileSchemaSyncPayload = new HashMap<>();
@@ -92,7 +93,7 @@ public class ClaimEventHandler extends AbstractEventHandler {
         return "cds.claim.event.handler";
     }
 
-    private boolean isCDSEnabled(String tenantDomain) {
+    private boolean isCDSEnabled(String tenantDomain, String eventName) {
 
         CDSConfigService cdsConfigService = EventHandlerDataHolder.getCDSConfigService();
         if (cdsConfigService == null) {
@@ -101,7 +102,8 @@ public class ClaimEventHandler extends AbstractEventHandler {
         try {
             return cdsConfigService.isCDSEnabled(tenantDomain);
         } catch (CDSConfigMgtException e) {
-            LOG.warn(e.getMessage() + ". CDD is not enabled for the tenant.", e);
+            SyncFailureLog.syncFailed(LOG, SyncFailureLog.PROFILE_SCHEMA_SYNC, tenantDomain, eventName,
+                    "The CDD config of the tenant cannot be read. " + SyncFailureLog.reasonOf(e), e);
             return false;
         }
     }

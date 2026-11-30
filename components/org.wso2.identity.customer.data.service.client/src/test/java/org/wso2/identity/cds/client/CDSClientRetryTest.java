@@ -181,8 +181,8 @@ public class CDSClientRetryTest {
         assertTrue(warn.contains("user: " + USER_ID), warn);
         assertTrue(warn.contains("tenant: " + TENANT), warn);
         assertTrue(warn.contains("event: " + POST_DELETE_USER_WITH_ID), warn);
-        assertTrue(warn.contains("after 2 attempts (status 503, code n/a; SocketTimeoutException: Read timed out)"),
-                warn);
+        assertTrue(warn.contains("Reason: 2 attempts failed: status=503, code=n/a; SocketTimeoutException: Read timed "
+                + "out"), warn);
         // HttpClient's wire log, at DEBUG in the tests only, shows the body; the logs of the client must not.
         for (String line : output.split("\\R")) {
             if (line.contains("[" + CDSClient.class.getName() + "]")) {

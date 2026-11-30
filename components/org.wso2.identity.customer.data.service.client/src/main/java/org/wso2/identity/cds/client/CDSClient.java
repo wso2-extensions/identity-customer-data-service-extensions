@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) (2025-2026), Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -137,8 +137,7 @@ public class CDSClient {
     public static void triggerOrganizationSync(Map<String, Object> payload, String tenant) {
 
         send(SyncTarget.organization(tenant, payload.get(EVENT), payload.get(ORG_ID)), payload,
-                () -> String.format(ORGANIZATION_SYNC_API, Utils.getCDSServiceURL(),
-                        OrganizationPathResolver.pathOf(tenant)));
+                () -> buildSyncAPI(ORGANIZATION_SYNC_API, tenant));
     }
 
     /**
@@ -162,6 +161,13 @@ public class CDSClient {
             } catch (OrganizationManagementException e) {
                 target.failed("The CDD path of the organization cannot be resolved. " +
                         SyncFailureLog.reasonOf(e), e);
+                return;
+            }
+            if (url == null) {
+                // Utils reports a CDD service URL that cannot be used once, so each sync is skipped at DEBUG.
+                if (log.isDebugEnabled()) {
+                    log.debug(target.describe("is not sent") + ". The CDD service URL is not configured correctly.");
+                }
                 return;
             }
             if (target.isRetried()) {
@@ -241,7 +247,7 @@ public class CDSClient {
         String serviceURL = Utils.getCDSServiceURL();
         String credentials = Utils.getBase64EncodedCredentials();
         if (StringUtils.isBlank(serviceURL) || StringUtils.isBlank(credentials)) {
-            String error = "The Customer Data Directory is not configured.";
+            String error = "The Customer Data Directory service URL is not configured correctly.";
             throw new CDSServerException(error, error, null);
         }
 
@@ -349,7 +355,7 @@ public class CDSClient {
         String serviceURL = Utils.getCDSServiceURL();
         String credentials = Utils.getBase64EncodedCredentials();
         if (StringUtils.isBlank(serviceURL) || StringUtils.isBlank(credentials)) {
-            String error = "The Customer Data Directory is not configured.";
+            String error = "The Customer Data Directory service URL is not configured correctly.";
             throw new CDSServerException(error, error, null);
         }
 
@@ -433,14 +439,23 @@ public class CDSClient {
     // Build the Profile Sync API URL
     private static String buildProfileSyncAPI(String tenant) throws OrganizationManagementException {
 
-        return String.format(PROFILE_SYNC_API, Utils.getCDSServiceURL(), OrganizationPathResolver.pathOf(tenant));
+        return buildSyncAPI(PROFILE_SYNC_API, tenant);
     }
 
     // Build the Profile Schema Sync API URL
     private static String buildProfileSchemaSyncAPI(String tenant) throws OrganizationManagementException {
 
-        return String.format(PROFILE_SCHEMA_SYNC_API, Utils.getCDSServiceURL(),
-                OrganizationPathResolver.pathOf(tenant));
+        return buildSyncAPI(PROFILE_SCHEMA_SYNC_API, tenant);
+    }
+
+    // Build a sync API URL for the organization of the tenant.
+    private static String buildSyncAPI(String format, String tenant) throws OrganizationManagementException {
+
+        String serviceURL = Utils.getCDSServiceURL();
+        if (StringUtils.isBlank(serviceURL)) {
+            return null;
+        }
+        return String.format(format, serviceURL, OrganizationPathResolver.pathOf(tenant));
     }
 
     /**
@@ -478,7 +493,8 @@ public class CDSClient {
     }
 
     /**
-     * Builds the URL of a sync, which needs the CDD path of the organization.
+     * Builds the URL of a sync, which needs the CDD path of the organization. Null when the CDD service URL is not
+     * configured correctly.
      */
     @FunctionalInterface
     private interface SyncURL {

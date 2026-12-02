@@ -56,8 +56,8 @@
                             org.wso2.identity.cds.event.handler.*
                         </Export-Package>
                         <Import-Package>
-                            org.wso2.identity.cds.client;version="${project.version}",
-                            org.wso2.identity.cds.config.mgt.*;version="${project.version}",
+                            org.wso2.identity.cds.client;version="${cds.extensions.imp.pkg.version.range}",
+                            org.wso2.identity.cds.config.mgt.*;version="${cds.extensions.imp.pkg.version.range}",
                             org.osgi.framework;version="${osgi.framework.imp.pkg.version.range}",
                             org.osgi.service.component;version="${osgi.service.component.imp.pkg.version.range}",
                             org.apache.commons.logging;version="${commons-logging.osgi.version.range}",

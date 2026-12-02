@@ -422,6 +422,8 @@
         </org.wso2.carbon.identity.organization.management.version>
         <org.wso2.carbon.identity.organization.management.imp.pkg.version.range>[1.0.0, 3.0.0)
         </org.wso2.carbon.identity.organization.management.imp.pkg.version.range>
+
+        <cds.extensions.imp.pkg.version.range>[0.1.0, 1.0.0)</cds.extensions.imp.pkg.version.range>
     </properties>
 
 </project>

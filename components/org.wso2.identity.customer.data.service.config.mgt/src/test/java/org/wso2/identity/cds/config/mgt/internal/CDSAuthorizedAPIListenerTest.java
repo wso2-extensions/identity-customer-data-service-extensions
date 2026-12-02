@@ -172,31 +172,49 @@ public class CDSAuthorizedAPIListenerTest {
     }
 
     @Test
-    public void testDoesNotAuthorizeTheApplicationOfCDSToReadUsers() throws Exception {
+    public void testAuthorizesTheApplicationOfCDSOnlyToViewAUserOfThePrimaryOrganization() throws Exception {
 
-        // The user management APIs exist in the Identity Server, but CDS reads no users.
-        for (String identifier : Arrays.asList("/scim2/Users", "/o/scim2/Users")) {
-            APIResource resource = new APIResource.APIResourceBuilder().id("id:" + identifier)
-                    .identifier(identifier).name(identifier).build();
-            when(apiResourceManager.getAPIResourceByIdentifier(identifier, TENANT)).thenReturn(resource);
-            when(apiResourceManager.getAPIResourceById("id:" + identifier, TENANT)).thenReturn(resource);
-        }
+        // The SCIM2 Users API of the primary organization has the list scope too, and that of a sub organization
+        // exists, but CDS only reads a user of the primary organization by its ID.
+        APIResource users = new APIResource.APIResourceBuilder().id("id:/scim2/Users").identifier("/scim2/Users")
+                .name("/scim2/Users").scopes(Arrays.asList(
+                        new Scope.ScopeBuilder().name("internal_user_mgt_view").build(),
+                        new Scope.ScopeBuilder().name("internal_user_mgt_list").build())).build();
+        when(apiResourceManager.getAPIResourceByIdentifier("/scim2/Users", TENANT)).thenReturn(users);
+        when(apiResourceManager.getAPIResourceById("id:/scim2/Users", TENANT)).thenReturn(users);
+        APIResource orgUsers = new APIResource.APIResourceBuilder().id("id:/o/scim2/Users")
+                .identifier("/o/scim2/Users").name("/o/scim2/Users").build();
+        when(apiResourceManager.getAPIResourceByIdentifier("/o/scim2/Users", TENANT)).thenReturn(orgUsers);
+        when(apiResourceManager.getAPIResourceById("id:/o/scim2/Users", TENANT)).thenReturn(orgUsers);
 
         List<AuthorizedScopes> authorizedScopes = new ArrayList<>();
         listener.postGetAuthorizedScopes(authorizedScopes, CDS_APP, TENANT);
+        Set<String> userScopes = new HashSet<>();
         for (AuthorizedScopes scopes : authorizedScopes) {
             for (String scope : scopes.getScopes()) {
-                assertFalse(scope.contains("user_mgt"), "A user management scope is granted: " + scope);
+                if (scope.contains("user_mgt")) {
+                    userScopes.add(scope);
+                }
             }
         }
+        assertEquals(userScopes, Collections.singleton("internal_user_mgt_view"),
+                "The only user management scope is the one to view a user.");
 
         List<AuthorizedAPI> authorizedAPIs = new ArrayList<>();
         listener.postGetAuthorizedAPIs(authorizedAPIs, CDS_APP, TENANT);
+        List<String> userScopesOfTheAPI = null;
         for (AuthorizedAPI authorizedAPI : authorizedAPIs) {
-            assertFalse(authorizedAPI.getAPIIdentifier().contains("/scim2/Users"),
-                    "A user management API is authorized: " + authorizedAPI.getAPIIdentifier());
+            assertFalse("/o/scim2/Users".equals(authorizedAPI.getAPIIdentifier()),
+                    "The SCIM2 Users API of a sub organization is authorized.");
+            if ("/scim2/Users".equals(authorizedAPI.getAPIIdentifier())) {
+                userScopesOfTheAPI = new ArrayList<>();
+                for (Scope scope : authorizedAPI.getScopes()) {
+                    userScopesOfTheAPI.add(scope.getName());
+                }
+            }
         }
-        assertNull(listener.postGetAuthorizedAPI(null, CDS_APP, "id:/scim2/Users", TENANT));
+        assertEquals(userScopesOfTheAPI, Collections.singletonList("internal_user_mgt_view"));
+        assertNotNull(listener.postGetAuthorizedAPI(null, CDS_APP, "id:/scim2/Users", TENANT));
         assertNull(listener.postGetAuthorizedAPI(null, CDS_APP, "id:/o/scim2/Users", TENANT));
     }
 

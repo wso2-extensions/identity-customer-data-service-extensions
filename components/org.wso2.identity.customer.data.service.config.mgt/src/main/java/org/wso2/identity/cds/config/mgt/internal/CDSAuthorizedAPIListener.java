@@ -51,12 +51,14 @@ public class CDSAuthorizedAPIListener extends AbstractAuthorizedAPIManagementLis
 
     /**
      * The management APIs CDS asks a token for, with the scopes it asks for. They have to match the scope of
-     * FetchToken in CDS. CDS reads no users, so the application gets no user management API. The /o APIs are those
-     * of a sub organization, which a token of the shared application reaches. The OAuth2 Introspection API gives the
-     * scope that CDS asks a token for to introspect the tokens of its requests: the Identity Server takes no client
-     * authentication at its introspection endpoint by default, only a bearer token with that scope. The endpoint of
-     * the primary organization introspects the tokens of its sub organizations too, so CDS needs no /o
-     * introspection scope.
+     * FetchToken in CDS. The SCIM2 Users API gives only the scope to view a user: CDS reads a user of the primary
+     * organization by its ID, to make the permanent profile of a user who has none, and never lists users or reads
+     * the users of a sub organization. So the application gets neither internal_user_mgt_list nor /o/scim2/Users,
+     * and a leaked token of it cannot enumerate the users. The /o APIs are those of a sub organization, which a
+     * token of the shared application reaches. The OAuth2 Introspection API gives the scope that CDS asks a token
+     * for to introspect the tokens of its requests: the Identity Server takes no client authentication at its
+     * introspection endpoint by default, only a bearer token with that scope. The endpoint of the primary
+     * organization introspects the tokens of its sub organizations too, so CDS needs no /o introspection scope.
      */
     static final Map<String, List<String>> MANAGEMENT_API_SCOPES;
 
@@ -65,6 +67,7 @@ public class CDSAuthorizedAPIListener extends AbstractAuthorizedAPIManagementLis
         scopes.put("/api/server/v1/applications", Collections.singletonList("internal_application_mgt_view"));
         scopes.put("/api/server/v1/claim-dialects", Collections.singletonList("internal_claim_meta_view"));
         scopes.put("/api/server/v1/organizations", Collections.singletonList("internal_organization_view"));
+        scopes.put("/scim2/Users", Collections.singletonList("internal_user_mgt_view"));
         scopes.put("/o/api/server/v1/applications", Collections.singletonList("internal_org_application_mgt_view"));
         scopes.put("/o/api/server/v1/claim-dialects", Collections.singletonList("internal_org_claim_meta_view"));
         scopes.put("/o/api/server/v1/organizations", Collections.singletonList("internal_org_organization_view"));
